@@ -68,22 +68,19 @@
 
 ```
 <webdav根>/savesync/                          ← 全部数据在此目录下
-├── manifest.json                             ← 全局说明(可选):生成工具版本、时间
 └── <game_id>/
     ├── manifest.json                         ← 权威存档条目定义(与本地 games.json 对应条目同步)
-    ├── latest.zip                            ← 最近一次备份
-    └── history/
-        └── save_YYYYMMDD_HHMMSS.zip          ← 历史版本(时间戳=备份发起时刻)
+    └── save_YYYY-MM-DD_HH-MM-SS-mmm.zip      ← 备份版本(平铺,毫秒时间戳,时间戳=备份发起时刻)
 ```
 
 - `game_id` 生成规则:exe 文件名清洗(小写、去扩展名、非字母数字转 `-`),冲突追加 `-2`
 - **恢复时以 NAS 上 manifest.json 为权威**——它声明「这份备份的内容来自哪些 root+rel 条目」
-- 上传原子性:先 PUT `latest.zip.tmp` 再 MOVE 为 `latest.zip`(WebDAV 标准 MOVE 为服务器端原子操作)
-- 历史保留:COPY `latest.zip` → `history/save_<ts>.zip`(服务器端操作,不占上传流量),按 `history_keep`(默认 5)清理最旧
+- 上传原子性:先 PUT `save_<ts>.zip.tmp` 再 MOVE 改名(WebDAV 标准 MOVE 为服务器端原子操作)
+- 版本保留:按 `history_keep`(默认 5,最少 1)清理最旧;每次备份只上传一份新 zip(无变化跳过)
 
 ### 2.4 恢复安全策略
 
-1. 下载前冲突检测:NAS `latest.zip` mtime vs 本地存档 max mtime,本地比 NAS 新时警告「将丢失本地更改」
+1. 下载前冲突检测:NAS 最新 `save_*.zip` mtime vs 本地存档 max mtime,本地比 NAS 新时警告「将丢失本地更改」
 2. 下载后先解压校验(zip-slip 防护:拒绝绝对路径 / `..` / 符号链接条目),校验通过才动本地
 3. **当前本地存档先移动到本地 backup**(`SaveSync_data\backup\<游戏id>\<时间戳>\`),再放入 NAS 内容 —— 恢复错误可完整回滚
 4. **恢复为全量替换**:把 NAS 备份内容完整复制回本地,本地多出的文件随旧存档一起进入 backup 兜底(不再做严格镜像)
@@ -169,15 +166,15 @@ URL 规范化:未写协议默认补 `https://`,末尾补 `/`;群晖 WebDAV 默�
 3. 扫描存档:遍历所有 saves 条目,收集文件数 / 总字节 / max mtime
 4. 变化检测:与 `last_backup_stat` 全等则提示「无变化,跳过」(提供强制备份)
 5. 打包 zip(本地临时目录;zipfile,`zip_level` 压缩级别,UTF-8 文件名标志)
-6. 上传:PUT `latest.zip.tmp` → MOVE `latest.zip`;失败重试 2 次指数退避;残留 tmp 下次先清理
-7. 版本保留:COPY → `history/save_<ts>.zip`;PROPFIND 列 history 按名排序,删除超出 `history_keep` 的最旧份
+6. 上传:PUT `save_<ts>.zip.tmp` → MOVE 改名;失败重试 2 次指数退避;残留 tmp 下次先清理
+7. 版本保留:PROPFIND 列 `save_*.zip` 按名排序,删除超出 `history_keep` 的最旧份
 8. 更新 `last_backup_at` / `last_backup_stat`;清理本地临时文件
 9. 成功 toast:「已备份 N 个文件 / X MB,耗时 T」
 
 ### 4.3 云恢复(后台线程)
 1. 连接校验 + 进程检测(同备份)
-2. 冲突提示:NAS latest.zip mtime vs 本地存档 max mtime,本地更新 → 警告确认(受 `confirm_conflict` 控制)
-3. 下载 latest.zip(PROPFIND 拿到大小,下载后校验一致)
+2. 冲突提示:NAS 最新 save_*.zip mtime vs 本地存档 max mtime,本地更新 → 警告确认(受 `confirm_conflict` 控制)
+3. 下载最新 save_*.zip(PROPFIND 拿到大小,下载后校验一致)
 4. 解压到临时目录(zip-slip 防护)
 5. 下载 NAS `manifest.json`(权威条目定义);若缺失 → 中止并提示备份异常
 6. 逐条目:当前本地存档 → 移动至 `backup\<游戏id>\<ts>\`;临时目录内容复制到存档位置(目录不存在则创建)
@@ -260,7 +257,7 @@ URL 规范化:未写协议默认补 `https://`,末尾补 `/`;群晖 WebDAV 默�
 | 备份时存档路径不存在 | 警告该条目并跳过,其余正常 |
 | 恢复时存档路径不存在 | 自动创建目录 |
 | 备份中游戏启动/存档被占用 | 列出占用文件,提示关闭游戏后重试 |
-| 上传中断 | 清理 tmp 残留,重试;NAS 上永远保留完整 latest.zip |
+| 上传中断 | 清理 tmp 残留,重试;MOVE 原子改名保证 NAS 上永远是完整 zip |
 | games.json 损坏 | 启动时自动备份 `.bak` 并重建空配置,提示用户 |
 | 中文/特殊字符文件名 | zip 使用 UTF-8 标志;WebDAV URL 统一 UTF-8 编码 |
 | 存档含符号链接/硬链接 | 打包时按普通文件处理,恢复时跳过特殊条目(zip-slip 防护顺带处理) |
@@ -293,9 +290,9 @@ URL 规范化:未写协议默认补 `https://`,末尾补 `/`;群晖 WebDAV 默�
 
 ## 10. 已确认决策(2026-08-17)
 
-1. 技术栈:A — Python 3.11 + PySide6 + webdav4,打包单 exe
+1. 技术栈:A — Python 3.11 + PySide6 + webdav4
 2. 恢复语义:全量替换(旧存档移入本地 backup 按份数兜底),已删除严格镜像
-3. 历史版本份数:总设置中手动指定,默认 5
-4. 指定版本恢复:M2 再做,MVP 只恢复 latest
+3. 历史版本份数:设置中手动指定,默认 5(最少 1)
+4. 指定版本恢复:v1.1 已实现(右键「显示历史版本」);打包形态:onedir(onefile 启动 60s+,弃用)
 5. Steam 支持:不需要,游戏均为本地 exe,启动方式只保留 exe 直启
 6. 存档 >2GB 的极端情况:MVP 全量 zip 可接受(存档普遍远小于此)
