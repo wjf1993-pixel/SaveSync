@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 build/
 *.spec
+!SaveSync.spec
 
 # 运行数据(真实游戏数据+DPAPI加密密码,绝不入库)
 SaveSync_data/

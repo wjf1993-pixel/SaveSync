@@ -74,7 +74,7 @@ PYTHONPATH= .venv/Scripts/python main.py
 # 测试(单元 + wsgidav 本地端到端)
 PYTHONPATH= .venv/Scripts/python -m pytest tests/
 
-# 打包 onedir(启动 0.4 秒;onefile 启动 60 秒+ 慎用)
-PYTHONPATH= .venv/Scripts/python -m PyInstaller --onedir --windowed --name SaveSync --icon assets/app.ico --paths src main.py
+# 打包 onedir(已通过 SaveSync.spec 精简 PySide6 冗余组件,启动 0.4 秒;onefile 启动 60 秒+ 慎用)
+PYTHONPATH= .venv/Scripts/python -m PyInstaller SaveSync.spec --noconfirm
 # 产物: dist/SaveSync/(SaveSync.exe + _internal/),运行数据在其下 SaveSync_data/
 ```
