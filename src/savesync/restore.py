@@ -130,8 +130,8 @@ def restore_game(
     confirm_overwrite=True 表示 UI 已确认覆盖(跳过 RestoreConflict)。
     异常:BackupAborted、RestoreConflict、DavError
     """
+    progress and progress("步骤 1/5: 检查游戏与远端备份…", -1.0)
     check_game_not_running(game)
-    progress and progress("检查备份", 0.05)
 
     if remote_zip is None:
         saves = list_remote_saves(client, game.id)
@@ -145,18 +145,28 @@ def restore_game(
         raise classify_error(e)
 
     # 下载并校验
-    progress and progress("下载中", 0.1)
+    progress and progress("步骤 2/5: 正在从 NAS 下载…", 0.0 if remote_size > 0 else -1.0)
     tmp_dir = paths.tmp_dir()
     tmp_dir.mkdir(parents=True, exist_ok=True)
     local_zip = tmp_dir / f"restore_{game.id}.zip"
+
+    def on_dl(done: int) -> None:
+        if not progress:
+            return
+        if remote_size > 0:
+            frac = min(1.0, done / remote_size)
+            progress(f"步骤 2/5: 从 NAS 下载 ({int(frac * 100)}%)…", frac)
+        else:
+            progress("步骤 2/5: 正在从 NAS 下载…", -1.0)
+
     try:
-        with_retry()(client.download_file)(remote_zip, str(local_zip))
+        with_retry()(client.download_file)(remote_zip, str(local_zip), callback=on_dl)
         actual = local_zip.stat().st_size
         if remote_size and actual != remote_size:
             raise BackupAborted(f"备份下载不完整({actual}/{remote_size} 字节),已中止,请重试")
 
         # 解压校验(安全,zip-slip 防护)
-        progress and progress("解压校验中", 0.4)
+        progress and progress("步骤 3/5: 安全解压与校验…", -1.0)
         extract_dir = tmp_dir / f"extract_{game.id}"
         if extract_dir.exists():
             shutil.rmtree(extract_dir, ignore_errors=True)
@@ -179,7 +189,7 @@ def restore_game(
         check_conflict(client, game, settings, _local_max_mtime(game), remote_zip)
 
     # 逐条目还原
-    progress and progress("还原中", 0.7)
+    progress and progress("步骤 4/5: 备份本地旧存档并还原…", -1.0)
     _now = datetime.datetime.now()
     stamp = _now.strftime("%Y%m%d_%H%M%S") + f"_{_now.microsecond // 1000:03d}"
     restored = []
@@ -206,10 +216,11 @@ def restore_game(
             shutil.copy2(src, target)
         restored.append(str(target))
 
+    progress and progress("步骤 5/5: 清理临时与过期备份…", -1.0)
     shutil.rmtree(extract_dir, ignore_errors=True)
     cleanup_backup(settings.backup_keep)
     game.last_restore_at = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    progress and progress("完成", 1.0)
+    progress and progress("恢复完成", 1.0)
     return {"restored": restored, "backup_dir": str(paths.backup_dir() / game.id / stamp)}
 
 

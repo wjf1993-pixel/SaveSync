@@ -1,8 +1,61 @@
 """游戏元数据:exe 图标提取、名称读取、快捷方式解析"""
 
+import re
 from pathlib import Path
 
 from PIL import Image
+
+_GENERIC_NAMES = {
+    "bootstrappackagedgame",
+    "unrealengine",
+    "unreal engine",
+    "ue4",
+    "ue5",
+    "ue4game",
+    "ue5game",
+    "unity",
+    "unityplayer",
+    "godot",
+    "godot engine",
+    "game",
+    "games",
+    "application",
+    "app",
+    "launcher",
+    "client",
+    "main",
+    "start",
+    "run",
+    "play",
+    "setup",
+    "bootstrap",
+    "shipping",
+    "todo",
+}
+
+_TECH_DIR_RE = re.compile(
+    r"^(?:bin(?:aries)?(?:32|64)?|win(?:32|64).*|x(?:86|64)|amd64|"
+    r"retail|shipping|release|debug|build|dist|engine|app|games?|content|data|system)$",
+    re.IGNORECASE,
+)
+
+_SHIPPING_SUFFIX_RE = re.compile(
+    r"(?:[-_](?:win(?:32|64|gdk)[-_]shipping|win(?:32|64)|x(?:64|86)|shipping))+$",
+    re.IGNORECASE,
+)
+
+
+def _is_generic_name(val: str) -> bool:
+    s = val.strip()
+    if not s:
+        return True
+    low = s.lower()
+    return (
+        low in _GENERIC_NAMES
+        or low.endswith(".exe")
+        or low.startswith("todo:")
+        or s.startswith("<")
+    )
 
 
 def get_exe_metadata(exe_path: str | Path) -> dict:
@@ -10,14 +63,31 @@ def get_exe_metadata(exe_path: str | Path) -> dict:
     try:
         import win32api
 
-        info = win32api.GetFileVersionInfo(str(exe_path), "\\")
-        trans = info.get("VarFileInfo", {}).get("Translation", [])
-        lang, cp = trans[0] if trans else (0x0409, 0x04B0)
-        key = f"\\StringFileInfo\\{lang:04X}{cp:04X}\\"
-        return {
-            "name": info.get(key + "ProductName", ""),
-            "description": info.get(key + "FileDescription", ""),
-        }
+        exe = str(exe_path)
+        try:
+            trans = list(win32api.GetFileVersionInfo(exe, r"\VarFileInfo\Translation") or [])
+        except Exception:
+            trans = []
+        for fallback in ((0x0409, 0x04B0), (0x0000, 0x04B0)):
+            if fallback not in trans:
+                trans.append(fallback)
+        name = ""
+        desc = ""
+        for lang, cp in trans:
+            key = f"\\StringFileInfo\\{lang:04X}{cp:04X}\\"
+            if not name:
+                try:
+                    name = (win32api.GetFileVersionInfo(exe, key + "ProductName") or "").strip()
+                except Exception:
+                    pass
+            if not desc:
+                try:
+                    desc = (win32api.GetFileVersionInfo(exe, key + "FileDescription") or "").strip()
+                except Exception:
+                    pass
+            if name and desc:
+                break
+        return {"name": name, "description": desc}
     except Exception:
         return {"name": "", "description": ""}
 
@@ -95,12 +165,26 @@ def save_icon(exe_path: str | Path, out_png: Path, size: int = 128) -> bool:
 
 
 def guess_game_name(exe_path: str | Path) -> str:
-    """名称优先级:exe 版本信息 → 目录名 → 文件名"""
+    """名称优先级:exe 有效版本信息 → 去后缀 exe 名 → 向上跳过技术目录名"""
     meta = get_exe_metadata(exe_path)
-    name = meta.get("name") or meta.get("description") or ""
-    if name.strip():
-        return name.strip()
-    parent = Path(exe_path).parent.name
-    if parent and parent.lower() not in ("game", "games"):
-        return parent
-    return Path(exe_path).stem
+    prod = (meta.get("name") or "").strip()
+    desc = (meta.get("description") or "").strip()
+    if _is_generic_name(prod):
+        prod = ""
+    if _is_generic_name(desc):
+        desc = ""
+    # 当 ProductName 只是短代号(如 KCD2)而 FileDescription 是完整标题(如 Kingdom Come: Deliverance II)时优先用完整标题
+    if desc and (not prod or (len(prod) <= 5 and len(desc) > len(prod))):
+        return desc
+    if prod:
+        return prod
+
+    p = Path(exe_path)
+    cleaned_stem = _SHIPPING_SUFFIX_RE.sub("", p.stem).strip()
+    if cleaned_stem and not _is_generic_name(cleaned_stem):
+        return cleaned_stem
+
+    for parent in p.parents:
+        if parent.name and not _TECH_DIR_RE.match(parent.name):
+            return parent.name
+    return p.stem

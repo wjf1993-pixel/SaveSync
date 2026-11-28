@@ -207,3 +207,117 @@ def test_cleanup_backup_zero(tmp_path, monkeypatch):
     (backup / "gameA" / "20200101_000000_000").mkdir(parents=True)
     cleanup_backup(0)             # 0 = 清空全部
     assert not backup.exists()
+
+
+# ---- 启动游戏 ----
+def test_clean_launch_env_strips_pyinstaller(monkeypatch):
+    from savesync.process import _clean_launch_env
+
+    fake_mei = r"D:\SaveSync\dist\SaveSync\_internal"
+    monkeypatch.setattr(sys, "_MEIPASS", fake_mei, raising=False)
+    monkeypatch.setenv("QT_PLUGIN_PATH", fake_mei + r"\PySide6\plugins")
+    monkeypatch.setenv("QML2_IMPORT_PATH", fake_mei + r"\PySide6\qml")
+    sys_dir = r"C:\Windows\System32"
+    monkeypatch.setenv("PATH", f"{fake_mei}{os.pathsep}{sys_dir}")
+
+    env = _clean_launch_env()
+    assert "QT_PLUGIN_PATH" not in env
+    assert "QML2_IMPORT_PATH" not in env
+    assert fake_mei not in env["PATH"].split(os.pathsep)
+    assert sys_dir in env["PATH"].split(os.pathsep)
+
+
+def test_launch_game_sets_cwd_and_args(tmp_path, monkeypatch):
+    from savesync import process as proc_mod
+
+    exe = tmp_path / "Game" / "PRAGMATA.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+
+    captured = {}
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(proc_mod.subprocess, "Popen", fake_popen)
+    proc_mod.launch_game(str(exe), '-dx12 -name "a b"')
+
+    assert captured["kwargs"]["cwd"] == str(exe.parent)
+    assert captured["kwargs"]["close_fds"] is True
+    assert captured["cmd"] == f'"{exe}" -dx12 -name "a b"'
+
+    proc_mod.launch_game(str(exe), "")
+    assert captured["cmd"] == [str(exe)]
+
+
+def test_launch_game_uac_fallback(tmp_path, monkeypatch):
+    from savesync import process as proc_mod
+
+    exe = tmp_path / "Game" / "AdminGame.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+
+    def raise_740(*args, **kwargs):
+        err = OSError("elevation required")
+        err.winerror = 740
+        raise err
+
+    called = {}
+
+    class FakeShell32:
+        def ShellExecuteW(self, hwnd, op, file, params, directory, show):
+            called["args"] = (hwnd, op, file, params, directory, show)
+            return 42
+
+    monkeypatch.setattr(proc_mod.subprocess, "Popen", raise_740)
+    monkeypatch.setattr(proc_mod.ctypes, "WinDLL", lambda *a, **kw: FakeShell32())
+
+    proc_mod.launch_game(str(exe), "-arg1")
+    assert called["args"] == (None, "runas", str(exe), "-arg1", str(exe.parent), 1)
+
+
+# ---- 名称识别 ----
+def test_guess_game_name_skips_tech_dirs_and_generic_meta(monkeypatch):
+    from savesync import metadata
+
+    # 1. 元数据缺失时:跳过 Win64MasterMasterSteamPGO 等技术目录,优先取 exe 文件名
+    monkeypatch.setattr(metadata, "get_exe_metadata", lambda _: {"name": "", "description": ""})
+    assert (
+        metadata.guess_game_name(
+            r"G:\Kingdom Come Deliverance II Mysteria Ecclesiae\Bin\Win64MasterMasterSteamPGO\KingdomCome.exe"
+        )
+        == "KingdomCome"
+    )
+    assert (
+        metadata.guess_game_name(r"D:\Games\CoolGame\Binaries\Win64\CoolGame-Win64-Shipping.exe")
+        == "CoolGame"
+    )
+    # 若 exe 本身也是通用名(如 Game.exe),则向上跳过技术目录找游戏目录名
+    assert (
+        metadata.guess_game_name(r"D:\Games\MyAwesomeGame\Bin\Win64\Game.exe")
+        == "MyAwesomeGame"
+    )
+
+    # 2. 忽略 Unreal BootstrapPackagedGame 等引擎占位元数据
+    monkeypatch.setattr(
+        metadata,
+        "get_exe_metadata",
+        lambda _: {"name": "BootstrapPackagedGame", "description": "BootstrapPackagedGame"},
+    )
+    assert metadata.guess_game_name(r"E:\AbioticFactor\AbioticFactor.exe") == "AbioticFactor"
+
+    # 3. ProductName 是短代号而 FileDescription 是完整标题时优先取完整标题
+    monkeypatch.setattr(
+        metadata,
+        "get_exe_metadata",
+        lambda _: {"name": "KCD2", "description": "Kingdom Come: Deliverance II"},
+    )
+    assert (
+        metadata.guess_game_name(
+            r"G:\Kingdom Come Deliverance II Mysteria Ecclesiae\Bin\Win64MasterMasterSteamPGO\KingdomCome.exe"
+        )
+        == "Kingdom Come: Deliverance II"
+    )
+

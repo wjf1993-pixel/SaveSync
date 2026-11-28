@@ -19,9 +19,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import paths
+from .. import __version__, paths
 from ..backup import backup_game
 from ..config import Game, GameStore, Settings
+from ..process import launch_game
 from ..restore import restore_game
 from ..webdav_client import make_client
 from .game_dialog import GameDialog
@@ -47,7 +48,7 @@ class GameCard(QWidget):
     def __init__(self, game: Game, parent=None):
         super().__init__(parent)
         self.game = game
-        self.setFixedSize(220, 210)
+        self.setFixedSize(232, 228)
         self.setStyleSheet("GameCard { border: 1px solid #ccc; border-radius: 8px; background: #fafafa; }")
         self._build()
         self.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -67,11 +68,13 @@ class GameCard(QWidget):
         layout.addWidget(self.name_label)
         self.info_label = QLabel(self._info_text())
         self.info_label.setAlignment(Qt.AlignCenter)
+        self.info_label.setWordWrap(True)
         self.info_label.setStyleSheet("color: #888; font-size: 11px;")
         layout.addWidget(self.info_label)
         self.progress = QProgressBar()
         self.progress.setVisible(False)
-        self.progress.setFixedHeight(8)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(5)
         layout.addWidget(self.progress)
         row1 = QHBoxLayout()
         btn_run = QPushButton("▶ 运行")
@@ -124,28 +127,38 @@ class GameCard(QWidget):
             self.icon_label.setStyleSheet("font-size: 40px;")
 
     def set_busy(self, stage: str, frac: float):
+        self.info_label.setText(stage)
+        self.info_label.setStyleSheet("color: #1677ff; font-size: 11px; font-weight: 600;")
         self.progress.setVisible(True)
-        self.progress.setValue(int(frac * 100))
+        if frac < 0:
+            self.progress.setRange(0, 0)
+        else:
+            self.progress.setRange(0, 100)
+            self.progress.setValue(int(frac * 100))
         for b in self._buttons:
             b.setEnabled(False)
 
     def set_idle(self):
         self.progress.setVisible(False)
+        self.progress.setRange(0, 100)
+        self.info_label.setText(self._info_text())
+        self.info_label.setStyleSheet("color: #888; font-size: 11px;")
         for b in self._buttons:
             b.setEnabled(True)
 
     def refresh(self):
         self.name_label.setText(self.game.name)
         self.info_label.setText(self._info_text())
+        self.info_label.setStyleSheet("color: #888; font-size: 11px;")
 
     def _run(self):
         if not self.game.exe or not Path(self.game.exe).exists():
             QMessageBox.warning(self, "提示", "游戏程序不存在,请到设置中重新定位")
             return
-        import subprocess
-
-        args = self.game.args.split() if self.game.args else []
-        subprocess.Popen([self.game.exe] + args)
+        try:
+            launch_game(self.game.exe, self.game.args)
+        except Exception as e:
+            QMessageBox.warning(self, "启动失败", f"无法启动游戏:\n{e}")
 
     def _menu(self, pos):
         menu = QMenu(self)
@@ -233,9 +246,15 @@ class MainWindow(QMainWindow):
         self.grid.setSpacing(12)
         self.scroll.setWidget(self.cards_host)
         outer.addWidget(self.scroll)
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(8, 4, 8, 4)
         self.status = QLabel("就绪")
-        self.status.setStyleSheet("padding: 4px 8px; color: #666;")
-        outer.addWidget(self.status)
+        self.status.setStyleSheet("color: #666;")
+        status_row.addWidget(self.status, 1)
+        ver_label = QLabel(f"v{__version__}")
+        ver_label.setStyleSheet("color: #999; font-size: 11px;")
+        status_row.addWidget(ver_label)
+        outer.addLayout(status_row)
         self.setCentralWidget(central)
 
     # ---- 卡片 ----
@@ -331,7 +350,7 @@ class MainWindow(QMainWindow):
         worker.failed.connect(lambda kind, msg: self._on_task_failed(game, kind, msg, "backup"))
         worker.finished.connect(lambda: (card.set_idle(), self.workers.pop(game.id, None)))
         self.workers[game.id] = worker
-        card.set_busy("准备中", 0)
+        card.set_busy("步骤 1/5: 准备中…", -1.0)
         worker.start()
 
     def _start_restore(self, game: Game, remote_zip: str | None = None):
@@ -347,13 +366,14 @@ class MainWindow(QMainWindow):
         worker.failed.connect(lambda kind, msg: self._on_task_failed(game, kind, msg, "restore"))
         worker.finished.connect(lambda: (card.set_idle(), self.workers.pop(game.id, None)))
         self.workers[game.id] = worker
-        card.set_busy("准备中", 0)
+        card.set_busy("步骤 1/5: 准备中…", -1.0)
         worker.start()
 
     def _on_backup_done(self, game: Game, res: dict):
         self._persist()
         card = self._find_card(game.id)
         if card:
+            card.set_idle()
             card.refresh()
         mb = res.get("bytes", 0)
         size = f"{mb / 1024 / 1024:.1f} MB" if mb >= 1024 * 1024 else f"{mb / 1024:.0f} KB"
@@ -364,6 +384,7 @@ class MainWindow(QMainWindow):
         self._persist()
         card = self._find_card(game.id)
         if card:
+            card.set_idle()
             card.refresh()
         self.status.setText(f"[{game.name}] 恢复完成")
         QMessageBox.information(
@@ -400,7 +421,7 @@ class MainWindow(QMainWindow):
         worker.failed.connect(lambda kind, msg: self._on_task_failed(game, kind, msg, "restore"))
         worker.finished.connect(lambda: (card.set_idle(), self.workers.pop(game.id, None)))
         self.workers[game.id] = worker
-        card.set_busy("准备中", 0)
+        card.set_busy("步骤 1/5: 准备中…", -1.0)
         worker.start()
 
     def _retry_backup(self, game: Game):
@@ -411,7 +432,7 @@ class MainWindow(QMainWindow):
         worker.failed.connect(lambda kind, msg: self._on_task_failed(game, kind, msg, "backup"))
         worker.finished.connect(lambda: (card.set_idle(), self.workers.pop(game.id, None)))
         self.workers[game.id] = worker
-        card.set_busy("准备中", 0)
+        card.set_busy("步骤 1/5: 准备中…", -1.0)
         worker.start()
 
     def closeEvent(self, event):

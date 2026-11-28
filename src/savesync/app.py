@@ -5,7 +5,6 @@ import sys
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import QApplication
 
-from . import __version__
 from .ui.main_window import MainWindow
 
 
@@ -42,7 +41,7 @@ def main() -> int:
     if icon:
         app.setWindowIcon(icon)
     win = MainWindow()
-    win.setWindowTitle(f"SaveSync v{__version__} — 游戏存档云同步")
+    win.setWindowTitle("SaveSync — 游戏存档云同步")
     win.show()
     return app.exec()
 

@@ -68,10 +68,11 @@ def _upload_save_zip(client: Client, local_zip: Path, game_id: str, stamp: str, 
 
     def cb(done: int) -> None:
         total = max(1, local_zip.stat().st_size)
+        frac = min(1.0, done / total)
         if progress:
-            progress("上传中", min(1.0, done / total))
+            progress(f"步骤 4/5: 上传至 NAS ({int(frac * 100)}%)…", frac)
 
-    progress and progress("上传中", 0)
+    progress and progress("步骤 4/5: 正在上传至 NAS…", 0.0)
     with_retry()(client.upload_file)(str(local_zip), remote_tmp, overwrite=True, callback=cb)
     with_retry()(client.move)(remote_tmp, remote_zip, overwrite=True)
 
@@ -119,6 +120,7 @@ def backup_game(
     执行一次云备份。返回摘要 dict。
     异常:BackupAborted(前置条件)、DavError(远端错误)
     """
+    progress and progress("步骤 1/5: 检查游戏与存档路径…", -1.0)
     check_game_not_running(game)
     expanded, missing = _validate_save_paths(game)
     if not expanded:
@@ -126,9 +128,10 @@ def backup_game(
             f"存档路径均不存在:\n" + "\n".join(missing) if missing else "尚未设置存档路径,请先在游戏设置中指定"
         )
     if missing and progress:
-        progress(f"警告:以下路径不存在,已跳过:\n" + "\n".join(missing), 0)
+        progress(f"警告:以下路径不存在,已跳过:\n" + "\n".join(missing), -1.0)
 
     # 变化检测
+    progress and progress("步骤 2/5: 扫描存档并检测变化…", -1.0)
     scan = ScanResult()
     for p in expanded:
         s = scan_dir(p)
@@ -149,14 +152,26 @@ def backup_game(
         raise NoChangeDetected("存档无变化")
 
     # 打包
-    progress and progress("打包中", 0)
+    total_files = max(1, scan.files)
+    progress and progress(f"步骤 3/5: 打包压缩 (0/{scan.files})…", 0.0 if scan.files else -1.0)
     tmp_dir = paths.tmp_dir()
     tmp_dir.mkdir(parents=True, exist_ok=True)
     stamp = _now_stamp()
     local_zip = tmp_dir / f"{game.id}_{stamp}.zip"
+    last_reported = 0
+
+    def on_zip_file(done: int) -> None:
+        nonlocal last_reported
+        if not progress:
+            return
+        if done == 1 or done == scan.files or done - last_reported >= max(1, total_files // 20):
+            last_reported = done
+            progress(f"步骤 3/5: 打包压缩 ({done}/{scan.files})…", min(1.0, done / total_files))
+
     try:
-        build_zip(expanded, local_zip, settings.zip_level)
+        build_zip(expanded, local_zip, settings.zip_level, on_file=on_zip_file)
         _upload_save_zip(client, local_zip, game.id, stamp, progress)
+        progress and progress("步骤 5/5: 清理旧版本与同步清单…", -1.0)
         _cleanup_remote_saves(client, game.id, settings.history_keep)
         _upload_manifest(client, game)
     finally:
@@ -165,7 +180,7 @@ def backup_game(
     now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
     game.last_backup_at = now
     game.last_backup_stat = scan.snapshot()
-    progress and progress("完成", 1.0)
+    progress and progress("备份完成", 1.0)
     return {
         "files": scan.files,
         "bytes": scan.bytes,

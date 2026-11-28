@@ -4,6 +4,7 @@ import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 
 class ZipSlipError(Exception):
@@ -63,7 +64,12 @@ def sanitize_dirname(name: str) -> str:
     return cleaned or "save"
 
 
-def build_zip(save_paths: list[Path], out_zip: Path, level: int = 6) -> ScanResult:
+def build_zip(
+    save_paths: list[Path],
+    out_zip: Path,
+    level: int = 6,
+    on_file: Callable[[int], None] | None = None,
+) -> ScanResult:
     """
     打包多个存档路径到一个 zip。
 
@@ -81,6 +87,8 @@ def build_zip(save_paths: list[Path], out_zip: Path, level: int = 6) -> ScanResu
                 result.files += 1
                 result.bytes += st.st_size
                 result.max_mtime = max(result.max_mtime, st.st_mtime)
+                if on_file:
+                    on_file(result.files)
                 continue
             if not base.is_dir():
                 continue
@@ -100,6 +108,8 @@ def build_zip(save_paths: list[Path], out_zip: Path, level: int = 6) -> ScanResu
                     result.files += 1
                     result.bytes += st.st_size
                     result.max_mtime = max(result.max_mtime, st.st_mtime)
+                    if on_file:
+                        on_file(result.files)
     return result
 
 
