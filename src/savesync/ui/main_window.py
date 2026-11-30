@@ -109,19 +109,19 @@ class GameCard(QWidget):
             if p.exists():
                 icon_path = p
         if icon_path is None and self.game.exe and Path(self.game.exe).exists():
-            from ..metadata import extract_icon
+            from ..metadata import save_icon
 
-            img = extract_icon(self.game.exe)
-            if img:
-                from PIL import Image
-
-                icon_path = paths.tmp_dir() / f"card_{self.game.id}.png"
-                icon_path.parent.mkdir(parents=True, exist_ok=True)
-                img.resize((64, 64), Image.LANCZOS).save(icon_path, "PNG")
+            icon_path = paths.tmp_dir() / f"card_{self.game.id}.png"
+            if not save_icon(self.game.exe, icon_path):
+                icon_path = None
         if icon_path and icon_path.exists():
-            self.icon_label.setPixmap(QPixmap(str(icon_path)).scaled(
-                64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation
-            ))
+            dpr = max(1.0, self.devicePixelRatioF())
+            px = max(64, round(64 * dpr))
+            pix = QPixmap(str(icon_path)).scaled(
+                px, px, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+            pix.setDevicePixelRatio(dpr)
+            self.icon_label.setPixmap(pix)
         else:
             self.icon_label.setText("🎮")
             self.icon_label.setStyleSheet("font-size: 40px;")
@@ -279,18 +279,33 @@ class MainWindow(QMainWindow):
         self.store.save()
 
     def _ensure_icons(self):
-        """启动时为缺少图标的游戏自动提取并保存图标(持久化到 SaveSync_data/icons)"""
+        """启动时为缺少图标的游戏自动提取高清图标,并自动升级旧版低清缓存图标"""
+        from PIL import Image
+
+        from ..metadata import ICON_SIZE, save_icon
+
         changed = False
         for game in self.store.games:
-            if game.icon or not game.exe or not Path(game.exe).exists():
+            if not game.exe or not Path(game.exe).exists():
                 continue
-            from ..metadata import save_icon
+            existing = (paths.data_dir() / game.icon) if game.icon else None
+            need_refresh = existing is None or not existing.exists()
+            if not need_refresh and existing is not None:
+                try:
+                    with Image.open(existing) as im:
+                        need_refresh = min(im.size) < ICON_SIZE
+                except Exception:
+                    need_refresh = True
+            if not need_refresh:
+                continue
 
             slug = game.id or Path(game.exe).stem.lower()
             icon_path = paths.icons_dir() / f"{slug}.png"
             if save_icon(game.exe, icon_path):
-                game.icon = f"icons\\{slug}.png"
-                changed = True
+                rel = f"icons\\{slug}.png"
+                if game.icon != rel:
+                    game.icon = rel
+                    changed = True
         if changed:
             self._persist()
 

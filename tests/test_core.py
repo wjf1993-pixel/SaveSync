@@ -321,3 +321,25 @@ def test_guess_game_name_skips_tech_dirs_and_generic_meta(monkeypatch):
         == "Kingdom Come: Deliverance II"
     )
 
+
+# ---- 高清图标提取 ----
+def test_extract_and_save_hires_icon(tmp_path):
+    from PIL import Image
+    from savesync.metadata import ICON_SIZE, extract_icon, save_icon
+
+    notepad = Path(r"C:\Windows\System32\notepad.exe")
+    if not notepad.exists():
+        pytest.skip("notepad.exe unavailable")
+
+    img = extract_icon(notepad)
+    assert img is not None
+    assert img.size == (ICON_SIZE, ICON_SIZE)
+    assert img.mode == "RGBA"
+    # 确保未退化成全透明
+    assert img.getchannel("A").getextrema()[1] > 0
+
+    out = tmp_path / "icon.png"
+    assert save_icon(notepad, out) is True
+    with Image.open(out) as saved:
+        assert saved.size == (ICON_SIZE, ICON_SIZE)
+

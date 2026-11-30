@@ -155,14 +155,14 @@ class GameDialog(QDialog):
                 QMessageBox.warning(self, "提示", "无法解析该快捷方式,请直接选择游戏 exe")
                 return
         self.exe_edit.setText(path)
-        self._auto_fill(path)
+        self._auto_fill(path, refresh_icon=True)
 
-    def _auto_fill(self, path: str):
+    def _auto_fill(self, path: str, refresh_icon: bool = False):
         # path 已是真实 exe 路径(_pick_exe 已把 .lnk 解析为真实路径)
         exe_for_meta = path
         if not self.name_edit.text():
             self.name_edit.setText(guess_game_name(exe_for_meta))
-        if not self.game.icon:
+        if refresh_icon or not self.game.icon:
             slug = self.game.id or Path(exe_for_meta).stem.lower()
             icon_path = paths.icons_dir() / f"{slug}.png"
             if save_icon(exe_for_meta, icon_path):
