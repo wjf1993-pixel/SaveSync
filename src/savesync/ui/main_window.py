@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QAction, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -31,6 +31,11 @@ from .settings_dialog import SettingsDialog
 from .worker import TaskWorker
 
 
+CARD_WIDTH = 232   # GameCard 固定宽度(与 GameCard.setFixedSize 保持一致)
+GRID_SPACING = 12  # 卡片间距
+GRID_MARGIN = 12   # 卡片网格四周留白
+
+
 def _backup_task(game: Game, settings: Settings, force: bool, progress):
     client = make_client(settings)
     return backup_game(client, game, settings, force=force, progress=progress)
@@ -48,7 +53,7 @@ class GameCard(QWidget):
     def __init__(self, game: Game, parent=None):
         super().__init__(parent)
         self.game = game
-        self.setFixedSize(232, 228)
+        self.setFixedSize(CARD_WIDTH, 228)
         self.setStyleSheet("GameCard { border: 1px solid #ccc; border-radius: 8px; background: #fafafa; }")
         self._build()
         self.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -222,6 +227,8 @@ class MainWindow(QMainWindow):
         self.store = GameStore.load()
         self.settings = Settings.load()
         self.workers: dict[str, TaskWorker] = {}
+        self._cards: list[GameCard] = []  # 当前显示的卡片控件(重排时复用,不重建)
+        self._cols = 0                    # 当前生效的列数
         self._build()
         self._ensure_icons()
         self._rebuild_cards()
@@ -243,8 +250,11 @@ class MainWindow(QMainWindow):
         self.scroll.setWidgetResizable(True)
         self.cards_host = QWidget()
         self.grid = QGridLayout(self.cards_host)
-        self.grid.setSpacing(12)
+        self.grid.setSpacing(GRID_SPACING)
+        self.grid.setContentsMargins(GRID_MARGIN, GRID_MARGIN, GRID_MARGIN, GRID_MARGIN)
         self.scroll.setWidget(self.cards_host)
+        # 竖直滚动条出现/消失会改变视口宽度(不伴随窗口 resize),需要单独监听
+        self.scroll.viewport().installEventFilter(self)
         outer.addWidget(self.scroll)
         status_row = QHBoxLayout()
         status_row.setContentsMargins(8, 4, 8, 4)
@@ -264,16 +274,57 @@ class MainWindow(QMainWindow):
             w = item.widget()
             if w:
                 w.deleteLater()
+        self._cards = []
         if not self.store.games:
             tip = QLabel("还没有游戏,点击左上角「+ 添加游戏」开始\n\n存档路径填写示例:%LOCALAPPDATA%\\游戏名\\Save")
             tip.setAlignment(Qt.AlignCenter)
             tip.setStyleSheet("color: #999; font-size: 14px;")
             self.grid.addWidget(tip, 0, 0)
+            self._cols = 1
             return
-        for i, game in enumerate(self.store.games):
-            self.grid.addWidget(GameCard(game), i // 3, i % 3, Qt.AlignLeft | Qt.AlignTop)
-        self.grid.setColumnStretch(3, 1)  # 水平多余空间推给最右空列,卡片从左到右排列
-        self.grid.setRowStretch((len(self.store.games) - 1) // 3 + 1, 1)
+        self._cards = [GameCard(game) for game in self.store.games]
+        self._relayout_cards()
+
+    def _column_count(self) -> int:
+        """按滚动区视口宽度计算一行能放几列卡片"""
+        avail = self.scroll.viewport().width() - 2 * GRID_MARGIN
+        if avail < CARD_WIDTH:
+            return 1
+        return (avail + GRID_SPACING) // (CARD_WIDTH + GRID_SPACING)
+
+    def _relayout_cards(self):
+        """按当前列数重新摆放卡片(保留控件,只换网格位置)"""
+        if not self._cards:
+            return
+        cols = self._column_count()
+        while self.grid.count():
+            self.grid.takeAt(0)
+        # 清掉旧列的 stretch(旧列数留下的尾部空列可能还带 stretch)
+        for c in range(max(self.grid.columnCount(), self._cols, cols) + 1):
+            self.grid.setColumnStretch(c, 0)
+        for i, card in enumerate(self._cards):
+            self.grid.addWidget(card, i // cols, i % cols, Qt.AlignLeft | Qt.AlignTop)
+        self.grid.setColumnStretch(cols, 1)  # 水平多余空间推给右侧空列,卡片从左到右排列
+        self.grid.setRowStretch((len(self._cards) - 1) // cols + 1, 1)
+        self._cols = cols
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._cards and self._column_count() != self._cols:
+            self._relayout_cards()
+
+    def eventFilter(self, obj, event):
+        # 视口宽度变化(如滚动条出现/消失)同样影响列数
+        if obj is self.scroll.viewport() and event.type() == QEvent.Resize:
+            if self._cards and self._column_count() != self._cols:
+                self._relayout_cards()
+        return super().eventFilter(obj, event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 首次显示时视口宽度在布局完成后才可靠,再校正一次列数
+        if self._cards and self._column_count() != self._cols:
+            self._relayout_cards()
 
     def _persist(self):
         self.store.save()
