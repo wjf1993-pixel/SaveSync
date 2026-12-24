@@ -343,3 +343,63 @@ def test_extract_and_save_hires_icon(tmp_path):
     with Image.open(out) as saved:
         assert saved.size == (ICON_SIZE, ICON_SIZE)
 
+
+
+# ---- NAS 冷启动:连通预热与建目录重试 ----
+def test_warm_up_ok_when_reachable():
+    from savesync.webdav_client import warm_up
+
+    class Fake:
+        def exists(self, p):
+            return False  # 404 → exists 返回 False,说明服务可达
+
+    warm_up(Fake(), base_delay=0)  # 不应抛异常
+
+
+def test_warm_up_retries_then_succeeds():
+    import httpx
+
+    from savesync.webdav_client import warm_up
+
+    calls = {"n": 0}
+
+    class Fake:
+        def exists(self, p):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise httpx.ConnectError("refused")
+            return True
+
+    warm_up(Fake(), attempts=4, base_delay=0)
+    assert calls["n"] == 3
+
+
+def test_warm_up_raises_on_unreachable():
+    from webdav4.client import Client
+
+    from savesync.webdav_client import DavError, warm_up
+
+    c = Client("http://127.0.0.1:9/")  # 必然拒绝连接
+    with pytest.raises(DavError):
+        warm_up(c, attempts=2, base_delay=0)
+
+
+def test_ensure_dir_retries_cold_start():
+    import httpx
+
+    from savesync.webdav_client import ensure_dir
+
+    state = {"fail": 1, "mkdir": []}
+
+    class Fake:
+        def exists(self, p):
+            if state["fail"] > 0:
+                state["fail"] -= 1
+                raise httpx.ConnectError("refused")
+            return p.endswith("/x")
+
+        def mkdir(self, p):
+            state["mkdir"].append(p)
+
+    ensure_dir(Fake(), "savesync/x")
+    assert state["mkdir"] == ["/savesync"]  # 逐级路径带前导斜杠

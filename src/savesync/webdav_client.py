@@ -103,15 +103,39 @@ def with_retry(times: int = 2, base_delay: float = 1.5):
     return deco
 
 
+def warm_up(client: Client, progress=None, attempts: int = 4, base_delay: float = 2.0) -> None:
+    """NAS 长时间未访问可能休眠/冷启动:轻量探测并给足唤醒窗口,避免首个请求即失败。
+    探测 /savesync 是否存在;404(exists 返回 False)同样说明服务可达。
+    auth/cert/config 类错误不做无谓重试,直接抛出。""" 
+    from . import paths
+
+    last: DavError | None = None
+    for i in range(attempts):
+        try:
+            client.exists(paths.REMOTE_ROOT)
+            return
+        except Exception as e:
+            last = classify_error(e)
+            if last.category in ("auth", "cert", "config"):
+                raise last
+        if i < attempts - 1:
+            if progress:
+                progress(f"NAS 暂未响应(可能正在唤醒),重试 {i + 2}/{attempts}…", -1.0)
+            time.sleep(base_delay * (2**i))
+    raise last if last else DavError("无法连接 NAS")
+
+
 def ensure_dir(client: Client, path: str) -> None:
-    """幂等逐级建目录(MKCOL 要求父目录存在,须从根逐级创建)"""
+    """幂等逐级建目录(MKCOL 要求父目录存在,须从根逐级创建);每级带重试,容忍 NAS 冷启动"""
+    _exists = with_retry()(client.exists)
+    _mkdir = with_retry()(client.mkdir)
     parts = [p for p in path.strip("/").split("/") if p]
     cur = ""
     for part in parts:
         cur = f"{cur}/{part}"
         try:
-            if not client.exists(cur):
-                client.mkdir(cur)
+            if not _exists(cur):
+                _mkdir(cur)
         except Exception as e:
             raise classify_error(e)
 

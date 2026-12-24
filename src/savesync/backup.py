@@ -18,6 +18,7 @@ from .webdav_client import (
     ensure_dir,
     list_remote_saves,
     with_retry,
+    warm_up,
 )
 
 ProgressFn = Callable[[str, float], None]  # (阶段文字, 进度 0~1)
@@ -130,7 +131,9 @@ def backup_game(
     if missing and progress:
         progress(f"警告:以下路径不存在,已跳过:\n" + "\n".join(missing), -1.0)
 
-    # 变化检测
+    # 变化检测(先连通 NAS:长时间未访问可能处于休眠/冷启动)
+    progress and progress("步骤 2/5: 连接 NAS…", -1.0)
+    warm_up(client, progress=progress)
     progress and progress("步骤 2/5: 扫描存档并检测变化…", -1.0)
     scan = ScanResult()
     for p in expanded:

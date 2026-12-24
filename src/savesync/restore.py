@@ -14,7 +14,7 @@ from .anchors import expand_save_path
 from .archive import ScanResult, extract_safe, scan_dir
 from .backup import BackupAborted, check_game_not_running
 from .config import Game, SaveEntry, Settings
-from .webdav_client import classify_error, list_remote_saves, with_retry
+from .webdav_client import classify_error, list_remote_saves, with_retry, warm_up
 
 ProgressFn = Callable[[str, float], None]
 
@@ -132,6 +132,7 @@ def restore_game(
     """
     progress and progress("步骤 1/5: 检查游戏与远端备份…", -1.0)
     check_game_not_running(game)
+    warm_up(client, progress=progress)
 
     if remote_zip is None:
         saves = list_remote_saves(client, game.id)

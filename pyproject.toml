@@ -1,6 +1,6 @@
 [project]
 name = "savesync"
-version = "1.2.1"
+version = "1.2.2"
 description = "游戏存档 WebDAV 云同步工具:备份到 NAS / 从 NAS 恢复"
 requires-python = ">=3.11"
 dependencies = [
