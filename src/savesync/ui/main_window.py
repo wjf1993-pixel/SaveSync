@@ -2,9 +2,10 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtGui import QAction, QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -224,9 +225,9 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("SaveSync — 游戏存档云同步")
-        self.resize(980, 640)
         self.store = GameStore.load()
         self.settings = Settings.load()
+        self._restore_window_geometry()
         self.workers: dict[str, TaskWorker] = {}
         self._cards: list[GameCard] = []  # 当前显示的卡片控件(重排时复用,不重建)
         self._cols = 0                    # 当前生效的列数
@@ -326,6 +327,44 @@ class MainWindow(QMainWindow):
         # 首次显示时视口宽度在布局完成后才可靠,再校正一次列数
         if self._cards and self._column_count() != self._cols:
             self._relayout_cards()
+
+    # ---- 窗口几何记忆(关闭时保存,启动时恢复) ----
+    def _restore_window_geometry(self):
+        """恢复上次关闭时的窗口大小/位置;位置越界(如换显示器)则居中"""
+        win = self.settings.data.get("window") or {}
+        width = int(win.get("width") or 0)
+        height = int(win.get("height") or 0)
+        if width < 400 or height < 300:
+            width, height = 980, 640
+        x, y = win.get("x"), win.get("y")
+        if x is not None and y is not None:
+            if self._rect_on_screen(QRect(int(x), int(y), width, height)):
+                self.setGeometry(int(x), int(y), width, height)
+            else:
+                self.resize(width, height)
+                self._center_window()
+        else:
+            self.resize(width, height)
+
+    def _center_window(self):
+        scr = QApplication.primaryScreen()
+        if scr is None:
+            return
+        avail = scr.availableGeometry()
+        self.move(avail.center().x() - self.width() // 2, avail.center().y() - self.height() // 2)
+
+    @staticmethod
+    def _rect_on_screen(rect: QRect) -> bool:
+        return any(scr.availableGeometry().intersects(rect) for scr in QApplication.screens())
+
+    def _save_window_geometry(self):
+        g = self.geometry()
+        win = self.settings.data.setdefault("window", {})
+        win["x"] = g.x()
+        win["y"] = g.y()
+        win["width"] = g.width()
+        win["height"] = g.height()
+        self.settings.save()
 
     def _persist(self):
         self.store.save()
@@ -503,6 +542,7 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def closeEvent(self, event):
+        self._save_window_geometry()
         for w in self.workers.values():
             w.wait(3000)
         super().closeEvent(event)

@@ -17,6 +17,7 @@ DEFAULT_SETTINGS: dict = {
         "zip_level": 6,
         "backup_keep": 5,
     },
+    "window": {"x": None, "y": None, "width": 980, "height": 640},
 }
 
 
