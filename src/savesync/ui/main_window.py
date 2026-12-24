@@ -31,6 +31,7 @@ from .settings_dialog import SettingsDialog
 from .worker import TaskWorker
 
 
+ICON_DISPLAY = 96  # 卡片游戏图标显示尺寸(原 64 的 1.5 倍)
 CARD_WIDTH = 232   # GameCard 固定宽度(与 GameCard.setFixedSize 保持一致)
 GRID_SPACING = 12  # 卡片间距
 GRID_MARGIN = 12   # 卡片网格四周留白
@@ -53,7 +54,7 @@ class GameCard(QWidget):
     def __init__(self, game: Game, parent=None):
         super().__init__(parent)
         self.game = game
-        self.setFixedSize(CARD_WIDTH, 228)
+        self.setFixedSize(CARD_WIDTH, 260)  # 原 228，随图标放大 +32
         self.setStyleSheet("GameCard { border: 1px solid #ccc; border-radius: 8px; background: #fafafa; }")
         self._build()
         self.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -63,7 +64,7 @@ class GameCard(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
         self.icon_label = QLabel()
-        self.icon_label.setFixedSize(64, 64)
+        self.icon_label.setFixedSize(ICON_DISPLAY, ICON_DISPLAY)
         self.icon_label.setAlignment(Qt.AlignCenter)
         self._load_icon()
         layout.addWidget(self.icon_label, 0, Qt.AlignHCenter)
@@ -121,7 +122,7 @@ class GameCard(QWidget):
                 icon_path = None
         if icon_path and icon_path.exists():
             dpr = max(1.0, self.devicePixelRatioF())
-            px = max(64, round(64 * dpr))
+            px = max(ICON_DISPLAY, round(ICON_DISPLAY * dpr))
             pix = QPixmap(str(icon_path)).scaled(
                 px, px, Qt.KeepAspectRatio, Qt.SmoothTransformation
             )
@@ -129,7 +130,7 @@ class GameCard(QWidget):
             self.icon_label.setPixmap(pix)
         else:
             self.icon_label.setText("🎮")
-            self.icon_label.setStyleSheet("font-size: 40px;")
+            self.icon_label.setStyleSheet("font-size: 60px;")  # 原 40px，放大 1.5 倍
 
     def set_busy(self, stage: str, frac: float):
         self.info_label.setText(stage)
