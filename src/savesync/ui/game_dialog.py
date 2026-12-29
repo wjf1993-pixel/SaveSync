@@ -22,6 +22,27 @@ from ..metadata import guess_game_name, save_icon
 from .. import paths
 
 
+def _to_relative(text: str, root: str) -> str | None:
+    """排除项文本 → 相对存档根目录的 POSIX 路径;绝对路径须位于根目录下,否则丢弃"""
+    t = text.strip()
+    if not t:
+        return None
+    try:
+        p = Path(os.path.expandvars(t))
+    except Exception:
+        return None
+    if p.is_absolute():
+        try:
+            rel = p.relative_to(Path(root))
+        except ValueError:
+            return None
+        return None if str(rel) in ("", ".") else rel.as_posix()
+    s = t.replace("\\", "/").strip("/")
+    if not s or ".." in Path(s).parts:
+        return None
+    return s
+
+
 class SaveEntryRow(QWidget):
     """一行:存档完整路径输入 + 浏览 + 删除(内部自动识别锚点,跨机器用户名无关)"""
 
@@ -40,11 +61,22 @@ class SaveEntryRow(QWidget):
         btn_del.setFixedWidth(28)
         btn_del.setToolTip("删除该路径")
         btn_del.clicked.connect(self.deleteLater)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.path_edit, 1)
-        layout.addWidget(btn_browse)
-        layout.addWidget(btn_del)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        row1 = QHBoxLayout()
+        row1.setContentsMargins(0, 0, 0, 0)
+        row1.addWidget(self.path_edit, 1)
+        row1.addWidget(btn_browse)
+        row1.addWidget(btn_del)
+        outer.addLayout(row1)
+        # 排除子目录(相对本条目根目录,备份/扫描时跳过)
+        self.excludes_layout = QVBoxLayout()
+        self.excludes_layout.setContentsMargins(0, 0, 0, 0)
+        outer.addLayout(self.excludes_layout)
+        btn_add_ex = QPushButton("+ 排除子目录")
+        btn_add_ex.setToolTip("备份时跳过该存档根目录下的子目录或文件")
+        btn_add_ex.clicked.connect(lambda: self._add_exclude_row())
+        outer.addWidget(btn_add_ex)
 
     def _browse(self):
         start = Path.home()
@@ -57,6 +89,47 @@ class SaveEntryRow(QWidget):
         if folder:
             self.path_edit.setText(folder)
 
+    def _add_exclude_row(self, text: str = ""):
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(24, 0, 0, 0)
+        edit = QLineEdit(text)
+        edit.setPlaceholderText("排除子目录(相对存档根目录,如 backups)")
+        btn_b = QPushButton("浏览…")
+        btn_b.setToolTip("选择要排除的子目录")
+        btn_b.clicked.connect(lambda: self._browse_exclude(edit))
+        btn_d = QPushButton("✕")
+        btn_d.setFixedWidth(28)
+        btn_d.setToolTip("删除该排除项")
+        btn_d.clicked.connect(w.deleteLater)
+        h.addWidget(edit, 1)
+        h.addWidget(btn_b)
+        h.addWidget(btn_d)
+        self.excludes_layout.addWidget(w)
+
+    def _browse_exclude(self, edit: QLineEdit):
+        start = Path.home()
+        entry = self._entry_path()
+        if entry is not None and entry.is_dir():
+            start = entry
+        cur = edit.text().strip()
+        if cur:
+            p = Path(os.path.expandvars(cur))
+            if p.exists():
+                start = p
+        folder = QFileDialog.getExistingDirectory(self, "选择要排除的子目录", str(start))
+        if folder:
+            edit.setText(folder)
+
+    def _entry_path(self) -> Path | None:
+        raw = self.text()
+        if not raw:
+            return None
+        try:
+            return Path(os.path.expandvars(raw))
+        except Exception:
+            return None
+
     def text(self) -> str:
         return self.path_edit.text().strip()
 
@@ -67,9 +140,23 @@ class SaveEntryRow(QWidget):
             return SaveEntry("CUSTOM", "")
         expanded = os.path.expandvars(raw)
         entry = guess_anchor(Path(expanded), self._game_exe)
-        if entry is None:
-            return SaveEntry("CUSTOM", expanded)
-        return SaveEntry(entry[0], entry[1])
+        base = SaveEntry(entry[0], entry[1]) if entry else SaveEntry("CUSTOM", expanded)
+        base.excludes = self._collect_excludes(expanded)
+        return base
+
+    def _collect_excludes(self, expanded_root: str) -> list[str]:
+        out = []
+        for i in range(self.excludes_layout.count()):
+            w = self.excludes_layout.itemAt(i).widget()
+            if w is None:
+                continue
+            edit = w.findChild(QLineEdit)
+            if edit is None:
+                continue
+            rel = _to_relative(edit.text(), expanded_root)
+            if rel:
+                out.append(rel)
+        return out
 
 
 class GameDialog(QDialog):
@@ -135,6 +222,9 @@ class GameDialog(QDialog):
             except Exception:
                 text = entry.rel
         row = SaveEntryRow(text, self.exe_edit.text())
+        if entry is not None:
+            for ex in entry.excludes:
+                row._add_exclude_row(ex)
         self.rows_layout.addWidget(row)
 
     def _pick_exe(self):

@@ -32,14 +32,14 @@ class NoChangeDetected(BackupAborted):
     """存档无变化,需用户确认是否强制备份"""
 
 
-def _validate_save_paths(game: Game) -> tuple[list[Path], list[str]]:
-    """展开存档路径,返回(存在的路径, 不存在的路径文本);不存在的条目跳过并警告"""
-    expanded = []
+def _validate_save_paths(game: Game) -> tuple[list[tuple[Path, list[str]]], list[str]]:
+    """展开存档路径,返回((路径, 排除列表), 不存在的路径文本);不存在的条目跳过并警告"""
+    expanded: list[tuple[Path, list[str]]] = []
     missing = []
     for entry in game.saves:
         p = expand_save_path(entry, game.exe)
         if p.exists():
-            expanded.append(p)
+            expanded.append((p, list(entry.excludes)))
         else:
             missing.append(str(p))
     return expanded, missing
@@ -136,8 +136,8 @@ def backup_game(
     warm_up(client, progress=progress)
     progress and progress("步骤 2/5: 扫描存档并检测变化…", -1.0)
     scan = ScanResult()
-    for p in expanded:
-        s = scan_dir(p)
+    for p, excl in expanded:
+        s = scan_dir(p, excl)
         scan.files += s.files
         scan.bytes += s.bytes
         scan.max_mtime = max(scan.max_mtime, s.max_mtime)
@@ -172,7 +172,13 @@ def backup_game(
             progress(f"步骤 3/5: 打包压缩 ({done}/{scan.files})…", min(1.0, done / total_files))
 
     try:
-        build_zip(expanded, local_zip, settings.zip_level, on_file=on_zip_file)
+        build_zip(
+            [p for p, _ in expanded],
+            local_zip,
+            settings.zip_level,
+            on_file=on_zip_file,
+            excludes_per_entry=[e for _, e in expanded],
+        )
         _upload_save_zip(client, local_zip, game.id, stamp, progress)
         progress and progress("步骤 5/5: 清理旧版本与同步清单…", -1.0)
         _cleanup_remote_saves(client, game.id, settings.history_keep)

@@ -89,7 +89,7 @@ def _local_max_mtime(game: Game) -> float:
     for entry in game.saves:
         p = expand_save_path(entry, game.exe)
         if p.exists():
-            mtime = max(mtime, scan_dir(p).max_mtime)
+            mtime = max(mtime, scan_dir(p, entry.excludes).max_mtime)
     return mtime
 
 

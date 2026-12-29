@@ -32,13 +32,38 @@ class ScanResult:
         )
 
 
-def scan_dir(path: Path) -> ScanResult:
-    """递归统计文件数 / 总字节 / 最新 mtime;跳过符号链接"""
+def _normalize_excludes(excludes) -> list[Path]:
+    """排除路径(相对条目根目录) → Path 列表;只认相对路径,丢弃绝对/越界项"""
+    out: list[Path] = []
+    for e in excludes or ():
+        s = str(e).strip().replace("\\", "/")
+        if not s or s == ".":
+            continue
+        p = Path(s)
+        if p.is_absolute() or ".." in p.parts:
+            continue
+        out.append(p)
+    return out
+
+
+def _is_excluded(rel: Path, excludes: list[Path]) -> bool:
+    """rel(相对条目根目录)是否命中排除:等于排除项或位于其子树下"""
+    return any(rel == ex or ex in rel.parents for ex in excludes)
+
+
+def scan_dir(path: Path, excludes=()) -> ScanResult:
+    """递归统计文件数 / 总字节 / 最新 mtime;跳过符号链接与排除项"""
     result = ScanResult()
     if not path.exists():
         return result
+    excl = _normalize_excludes(excludes)
     for root, dirs, files in os_walk_no_symlink(path):
+        rel_root = Path(root).relative_to(path)
+        if excl:
+            dirs[:] = [d for d in dirs if not _is_excluded(rel_root / d, excl)]
         for name in files:
+            if excl and _is_excluded(rel_root / name, excl):
+                continue
             fp = Path(root) / name
             try:
                 st = fp.stat()
@@ -69,6 +94,7 @@ def build_zip(
     out_zip: Path,
     level: int = 6,
     on_file: Callable[[int], None] | None = None,
+    excludes_per_entry: list[list[str]] | None = None,
 ) -> ScanResult:
     """
     打包多个存档路径到一个 zip。
@@ -81,7 +107,14 @@ def build_zip(
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=level) as zf:
         for i, base in enumerate(save_paths):
             prefix = f"s{i}/"
+            excl = _normalize_excludes(
+                excludes_per_entry[i]
+                if excludes_per_entry and i < len(excludes_per_entry)
+                else ()
+            )
             if base.is_file():
+                if excl and _is_excluded(Path(base.name), excl):
+                    continue
                 zf.write(base, prefix + base.name)
                 st = base.stat()
                 result.files += 1
@@ -94,8 +127,14 @@ def build_zip(
                 continue
             for root, dirs, files in os_walk_no_symlink(base):
                 rel_root = Path(root).relative_to(base)
-                dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
+                dirs[:] = [
+                    d for d in dirs
+                    if not (Path(root) / d).is_symlink()
+                    and not _is_excluded(rel_root / d, excl)
+                ]
                 for name in files:
+                    if _is_excluded(rel_root / name, excl):
+                        continue
                     fp = Path(root) / name
                     if fp.is_symlink():
                         continue

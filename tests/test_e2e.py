@@ -288,3 +288,42 @@ def test_delete_version(nas, tmp_path, monkeypatch):
     # 删除最旧的一个
     client.remove(saves[0]["name"])
     assert len(list_remote_saves(client, game.id)) == 1
+
+
+def test_backup_excludes_subfolder(nas, tmp_path, monkeypatch):
+    """排除 backups 子目录:zip 不含它,变化检测只统计保留项,恢复不误删本地 backups"""
+    import zipfile
+
+    base_url, nas_root = nas
+    game = _make_game(tmp_path, monkeypatch)
+    settings = _settings(base_url)
+    settings.data["sync"]["backup_keep"] = 0  # 恢复时合并,不整体移走目标
+    from savesync.webdav_client import make_client
+
+    client = make_client(settings)
+    # 存档根下加 backups 子目录(游戏旧存档副本)
+    save_root = Path(os.environ["LOCALAPPDATA"]) / "TestGame" / "Save"
+    (save_root / "backups").mkdir()
+    (save_root / "backups" / "old.sav").write_text("stale", encoding="utf-8")
+    game.saves = [SaveEntry("LOCALAPPDATA", "TestGame/Save", ["backups"])]
+
+    res = backup_game(client, game, settings)
+    assert res["files"] == 2  # 只算 slot1.sav + config.ini
+    gdir = nas_root / "savesync" / "testgame"
+    zips = list(gdir.glob("save_*.zip"))
+    assert len(zips) == 1
+    with zipfile.ZipFile(zips[0]) as zf:
+        names = zf.namelist()
+    assert not any("backups" in n for n in names)
+    assert any(n.endswith("slot1.sav") for n in names)
+
+    # 另一台电脑恢复:本地已有的 backups 子目录应保留(合并式恢复)
+    pc_b = tmp_path / "pcB_local"
+    _write_save(pc_b, "progress-B-stale")
+    (pc_b / "TestGame" / "Save" / "backups").mkdir(parents=True)
+    (pc_b / "TestGame" / "Save" / "backups" / "local-only.sav").write_text("mine", encoding="utf-8")
+    monkeypatch.setenv("LOCALAPPDATA", str(pc_b))
+    game.saves = [SaveEntry("LOCALAPPDATA", "TestGame/Save", ["backups"])]
+    restore_game(client, game, settings)
+    assert (pc_b / "TestGame" / "Save" / "slot1.sav").read_text(encoding="utf-8") == "progress-A"
+    assert (pc_b / "TestGame" / "Save" / "backups" / "local-only.sav").exists()

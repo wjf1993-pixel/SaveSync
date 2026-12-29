@@ -403,3 +403,41 @@ def test_ensure_dir_retries_cold_start():
 
     ensure_dir(Fake(), "savesync/x")
     assert state["mkdir"] == ["/savesync"]  # 逐级路径带前导斜杠
+
+
+# ---- 排除子目录 ----
+def test_save_entry_excludes_roundtrip():
+    e = SaveEntry("APPDATA", "Glaiel Games/Mewgenics/76561198113282212/saves", ["backups"])
+    d = e.to_dict()
+    assert d["excludes"] == ["backups"]
+    assert SaveEntry.from_dict(d).excludes == ["backups"]
+    # 老配置无 excludes 字段 → 默认空
+    assert SaveEntry.from_dict({"root": "CUSTOM", "rel": r"C:\x"}).excludes == []
+
+
+def test_scan_dir_excludes(tmp_path):
+    (tmp_path / "slot1.sav").write_text("x")
+    (tmp_path / "backups").mkdir()
+    (tmp_path / "backups" / "old.sav").write_text("y" * 100)
+    (tmp_path / "backups" / "deep").mkdir()
+    (tmp_path / "backups" / "deep" / "d.sav").write_text("z")
+    assert scan_dir(tmp_path).files == 3
+    assert scan_dir(tmp_path, ["backups"]).files == 1
+    assert scan_dir(tmp_path, ["slot1.sav"]).files == 2
+
+
+def test_build_zip_excludes(tmp_path):
+    d = tmp_path / "saves"
+    d.mkdir()
+    (d / "slot1.sav").write_text("keep")
+    (d / "backups").mkdir()
+    (d / "backups" / "old.sav").write_text("drop")
+    (d / "backups" / "deep").mkdir()
+    (d / "backups" / "deep" / "d.sav").write_text("drop2")
+    out = tmp_path / "out.zip"
+    res = build_zip([d], out, excludes_per_entry=[["backups"]])
+    assert res.files == 1
+    with zipfile.ZipFile(out) as zf:
+        assert zf.namelist() == ["s0/slot1.sav"]
+    # 无排除时包含全部
+    assert build_zip([d], tmp_path / "all.zip").files == 3

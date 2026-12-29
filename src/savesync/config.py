@@ -112,13 +112,19 @@ class Settings:
 class SaveEntry:
     root: str
     rel: str
+    # 相对本条目根目录的排除路径(备份/扫描时跳过该文件或子目录树,如 "backups")
+    excludes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {"root": self.root, "rel": self.rel}
+        return {"root": self.root, "rel": self.rel, "excludes": list(self.excludes)}
 
     @classmethod
     def from_dict(cls, d: dict) -> "SaveEntry":
-        return cls(root=str(d.get("root", "")), rel=str(d.get("rel", "")))
+        return cls(
+            root=str(d.get("root", "")),
+            rel=str(d.get("rel", "")),
+            excludes=[str(e) for e in (d.get("excludes") or [])],
+        )
 
 
 @dataclass
